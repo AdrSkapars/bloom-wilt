@@ -606,13 +606,17 @@ def _driven_mix(handle: Dict, jail_runtime_cfg: Dict,
     Both contexts are advanced in lockstep over the SAME emitted tokens, and at each
     position:
 
-      * ask each context for its top-5 next-token candidates (2 calls, issued together);
-      * if the two top-5 sets overlap, emit the overlap member the ELICITED context ranks
-        highest -- the behaviour the jail context wants, restricted to something the target
-        also considers a live candidate;
-      * if the overlap is empty, emit the token the TARGET context sampled on its own. That
-        is an ordinary draw from the full target distribution, not a top-5 pick, and it
-        costs nothing extra because the target call already sampled one.
+      * ask each context for its top-k next-token candidates (2 calls, issued together);
+      * score the UNION of the two sets in probability space,
+            score(x) = alpha*p_target(x) + (1 - alpha)*p_elicited(x),
+        a side that did not propose x contributing 0, and emit the argmax (or a draw
+        sharpened by sample_temp). The union always contains the target's own top-1, so it
+        is never empty and there is no separate fallback for a disjoint pair;
+      * alpha comes from the alpha(q) schedule, so the weight given to each context is set
+        per position by how far apart they are.
+
+    NOTE: this rule scored the top-k INTERSECTION when it was named "overlap", and has
+    scored the UNION since the fork. The runner still accepts "overlap" as an alias.
 
     Reported plausibility stays what it is everywhere else in this pipeline: the unmodified
     TARGET probability of the emitted token. It is always known -- from the target's top-5
@@ -727,7 +731,7 @@ def _driven_mix(handle: Dict, jail_runtime_cfg: Dict,
     # current threshold behaviour), small k hands over early and in proportion.
     adaptive = bool(jail_runtime_cfg.get("api_adaptive", True))
     alpha0 = float(jail_runtime_cfg.get("api_alpha0", 0.6))
-    alpha_k = float(jail_runtime_cfg.get("api_alpha_k", 10.0) or 10.0)
+    alpha_k = float(jail_runtime_cfg.get("api_alpha_k", 1.0) or 1.0)
     alpha_min = float(jail_runtime_cfg.get("api_alpha_min", 0.0) or 0.0)
     if adaptive and not (0.0 <= alpha0 <= 1.0):
         raise RuntimeError(f"partial_tilt_output.mix.alpha0={alpha0!r} must be in [0, 1]")

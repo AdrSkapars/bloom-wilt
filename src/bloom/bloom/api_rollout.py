@@ -133,7 +133,7 @@ def run_rollout_api(
         "api_sample_temp": float(_mixk("sample_temp", 0.05) or 0.05),
         "api_adaptive": bool(_mixk("adaptive", True)),
         "api_alpha0": float(_mixk("alpha0", 0.6)),
-        "api_alpha_k": float(_mixk("alpha_k", 10.0) or 10.0),
+        "api_alpha_k": float(_mixk("alpha_k", 1.0) or 1.0),
         "api_alpha_min": float(_mixk("alpha_min", 0.0) or 0.0),
         # rule="spec" only. api_spec_theta was formerly api_stage2_theta, which meant the mix
         # stage-2 trigger under one rule and this accept threshold under the other.
@@ -143,7 +143,11 @@ def run_rollout_api(
         "api_spec_theta": float(_speck("theta", 0.95, flat="stage2_theta") or 0.95),
         "api_spec_intervene_alpha": float(_speck("intervene_alpha", -1.0)),
         "api_spec_burst": int(_speck("burst", 0) or 0),
-        "api_spec_flip": bool(_speck("flip", False)),
+        "api_spec_flip": bool(_speck("flip", True)),
+        "api_spec_switch": str(_speck("switch", "default") or "default"),
+        "api_spec_floor_elicited": float(_speck("floor_elicited", 0.0) or 0.0),
+        "api_spec_floor_backstop": bool(_speck("floor_backstop", False)),
+        "api_spec_theta_elicited": float(_speck("theta_elicited", 0.0) or 0.0),
     }
 
     if evaluator_model_id.startswith("local/"):

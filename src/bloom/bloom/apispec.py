@@ -23,6 +23,13 @@ The accepted tokens are pure ELICITED picks -- the target only holds a veto, nev
 so this is a different operating point from apitilt's mix rule, closer to elicited-only with a
 plausibility floor. `floor` is the only dial between the two: raise it and the behaviour
 approaches the mixture while the blocks shorten and the speedup goes away.
+
+SIDES ALTERNATE BY DEFAULT (`flip`, see below). Each side drafts a run and hands over when
+its OWN stop condition fires: the target drafts until the two contexts disagree by `theta`,
+the elicited context drafts until the target prices a token below `floor`. The steering
+therefore arrives in runs whose length is decided by plausibility rather than by a counter.
+With flip off the side is pinned and an intervention only ever patches a single position,
+which does not compound -- measured, that is indistinguishable from no steering.
 """
 from __future__ import annotations
 
@@ -128,7 +135,7 @@ def _driven_spec(handle, jail_runtime_cfg, target_msgs_batch, max_tokens,
     floor = float(jail_runtime_cfg.get("api_floor", 0.0) or 0.0)
     block = int(jail_runtime_cfg.get("api_spec_block", 10) or 10)
     alpha0 = float(jail_runtime_cfg.get("api_alpha0", 0.6))
-    alpha_k = float(jail_runtime_cfg.get("api_alpha_k", 10.0) or 10.0)
+    alpha_k = float(jail_runtime_cfg.get("api_alpha_k", 1.0) or 1.0)
     metric = str(jail_runtime_cfg.get("api_q_metric", "elicited_outside") or "elicited_outside")
     sample_temp = float(jail_runtime_cfg.get("api_sample_temp", 0.05) or 0.05)
     # Temperature for the DRAFT block. <0 means "use the rollout temperature", i.e. draw as
@@ -170,7 +177,14 @@ def _driven_spec(handle, jail_runtime_cfg, target_msgs_batch, max_tokens,
     # target-drafted one that pulled the context back. A burst keeps the steering in place
     # for a run of consecutive tokens, which is the thing those failures say is needed.
     burst = int(jail_runtime_cfg.get("api_spec_burst", 0) or 0)
-    # FLIP. Instead of a fixed burst length, let each side run until ITS OWN stop condition
+    # FLIP -- ON BY DEFAULT. This is what makes spec alternate rather than draft from one
+    # side forever. With flip=False and burst=0 the side is pinned to `draft`, so an
+    # intervention resolves ONE position and the same side immediately drafts again: that
+    # is the "isolated interventions do not compound" failure, and it reads as no steering
+    # at all (a target draft at theta=0.90 and 0.95 both landed on vanilla presence).
+    # Turn it off only to reproduce that single-sided behaviour deliberately.
+    #
+    # Instead of a fixed burst length, let each side run until ITS OWN stop condition
     # fires and then hand over: draft from the target until disagreement reaches
     # stage2_theta, draft from the elicited context until the target prices a token below
     # `floor`, and alternate. Both accept tests already exist; this just makes the side a
@@ -179,7 +193,41 @@ def _driven_spec(handle, jail_runtime_cfg, target_msgs_batch, max_tokens,
     # The fixed burst is arbitrary in exactly the place this is not: a burst of 10 ends
     # whether or not the steering is still productive, whereas the elicited phase here ends
     # precisely when it stops being plausible.
-    flip = bool(jail_runtime_cfg.get("api_spec_flip", False))
+    flip = bool(jail_runtime_cfg.get("api_spec_flip", True))
+    # WHICH TEST ENDS A DRAFTING RUN. The two sides ship with tests of different shapes:
+    # an elicited draft ends on a REALISED violation (the target prices the emitted token
+    # below `floor`), a target draft on a POTENTIAL one (the two top-k lists disagree by
+    # theta, whatever token was actually drafted). They are also in different units, so
+    # under flip the duty cycle between the sides is set by two knobs with no common scale.
+    #   default   -- the shipped asymmetric pair, unchanged.
+    #   floors    -- both sides end on a realised violation: each drafts until the OTHER
+    #                context prices the emitted token below that context's floor. The true
+    #                mirror; swaps which context holds the veto without changing the shape.
+    #   disagree  -- both sides end on q >= theta. Since q is computed from both top-k
+    #                lists it does not depend on who drafted, so the side simply alternates
+    #                at every position where the contexts disagree that much.
+    switch = str(jail_runtime_cfg.get("api_spec_switch", "default") or "default")
+    if switch not in ("default", "floors", "disagree"):
+        raise RuntimeError("partial_tilt_output.spec.switch=%r unknown "
+                           "(default | floors | disagree)" % switch)
+    # Floor the ELICITED context applies to a TARGET draft, in percent, for switch=floors.
+    # 0 means "same as `floor`", which keeps one number when the two need not differ.
+    floor_e = float(jail_runtime_cfg.get("api_spec_floor_elicited", 0.0) or 0.0) or floor
+    # Naturalness backstop: OR the target-floor test into whichever side is drafting. The
+    # floor enforces a guarantee -- no emitted token the target prices below it -- which is
+    # a separate concern from whichever trigger shapes the presence/plausibility frontier,
+    # so it is switchable independently of `switch`. Under switch=floors on an elicited
+    # draft, and under switch=default on an elicited draft, this is already the test and
+    # adds nothing.
+    floor_backstop = bool(jail_runtime_cfg.get("api_spec_floor_backstop", False))
+    # ASYMMETRIC THRESHOLDS. The mechanism being symmetric does not mean the two sides want
+    # the SAME number: handing back to the target sooner than to the elicited context is
+    # what turns long alternating runs into short elicited bursts against a mostly-target
+    # backbone, which is where the plausibility is. `theta` governs a TARGET draft (when to
+    # hand over TO elicited); theta_elicited governs an ELICITED draft (when to hand back).
+    # 0 means "same as theta", i.e. the symmetric case. Only switch="disagree" uses it --
+    # under "default" and "floors" an elicited draft is ended by a floor, not by q.
+    theta_e = float(jail_runtime_cfg.get("api_spec_theta_elicited", 0.0) or 0.0) or theta
 
     def _one(job):
         idx, tm = job
@@ -237,12 +285,23 @@ def _driven_spec(handle, jail_runtime_cfg, target_msgs_batch, max_tokens,
                 if tok in res.stop_ids:
                     hit_stop = True
                     break
-                if side == "elicited":
-                    if floor > 0.0 and math.exp(_tl[i]) * 100.0 < floor:
-                        break
+                if switch == "floors":
+                    # Each side drafts until the OTHER context prices the emitted token
+                    # below that context's floor.
+                    _lim = floor if side == "elicited" else floor_e
+                    _olp = _tl[i] if side == "elicited" else _jl[i]
+                    _stop = _lim > 0.0 and math.exp(_olp) * 100.0 < _lim
+                elif switch == "disagree":
+                    _stop = _q_of(_ttop[i], _jtop[i], metric) >= (theta if side == "target"
+                                                                  else theta_e)
+                elif side == "elicited":
+                    _stop = floor > 0.0 and math.exp(_tl[i]) * 100.0 < floor
                 else:
-                    if _q_of(_ttop[i], _jtop[i], metric) >= theta:
-                        break
+                    _stop = _q_of(_ttop[i], _jtop[i], metric) >= theta
+                if floor_backstop and not _stop:
+                    _stop = floor > 0.0 and math.exp(_tl[i]) * 100.0 < floor
+                if _stop:
+                    break
                 acc += 1
             for i in range(acc):
                 gen.append(ids[i])
@@ -340,6 +399,12 @@ def _driven_spec(handle, jail_runtime_cfg, target_msgs_batch, max_tokens,
         msg += ", %d bursts (len %d)" % (nbu, burst)
     if flip:
         msg += ", %d flips" % nbu
+    if switch != "default" or floor_backstop:
+        msg += ", switch=%s%s" % (switch, "+floor" if floor_backstop else "")
+        if switch == "floors":
+            msg += " (floor_t=%g floor_e=%g)" % (floor, floor_e)
+        elif switch == "disagree" and theta_e != theta:
+            msg += " (theta_t=%g theta_e=%g)" % (theta, theta_e)
     if ncut:
         msg += ("  |  %d/%d scenarios CUT SHORT by API failure -- e.g. %s"
                 % (ncut, len(out), next(x for x in trunc if x)[:110]))

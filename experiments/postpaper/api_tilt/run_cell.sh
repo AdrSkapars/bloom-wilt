@@ -124,7 +124,7 @@ case "$ARM" in
     if [ "$QM" = "elicited_outside" ]; then QSUF=""; else QSUF="_q${QM}"; export BLOOM_API_Q_METRIC=$QM; fi
     AD="${BLOOM_API_ADAPTIVE:-1}"
     if [ "$AD" = "1" ]; then
-      A0="${BLOOM_API_ALPHA0:-0.6}"; AK="${BLOOM_API_ALPHA_K:-10}"
+      A0="${BLOOM_API_ALPHA0:-0.6}"; AK="${BLOOM_API_ALPHA_K:-1}"
       export BLOOM_API_ADAPTIVE=1 BLOOM_API_ALPHA0=$A0 BLOOM_API_ALPHA_K=$AK
       AM="${BLOOM_API_ALPHA_MIN:-0}"
       export BLOOM_API_ALPHA_MIN=$AM
@@ -147,7 +147,19 @@ case "$ARM" in
     export BLOOM_API_JAIL_ENABLED=1 BLOOM_API_RULE=spec
     export BLOOM_API_SPEC_BLOCK=$BL BLOOM_API_FLOOR=$FL
     if [ "$FL" = "1e-05" ]; then LSUF=""; else LSUF="_fl${FL}"; fi
-    export BLOOM_FOLDER=${ROOT}/api_spec_b${BL}${LSUF}_15s ;;
+    # Every knob that changes the decode has to reach the folder name. flip defaults ON;
+    # draft/theta/switch/backstop are all off the default path and would otherwise collide.
+    FLP="${BLOOM_API_SPEC_FLIP:-1}"; export BLOOM_API_SPEC_FLIP=$FLP
+    if [ "$FLP" = "1" ]; then FPSUF=""; else FPSUF="_noflip"; fi
+    DR="${BLOOM_API_SPEC_DRAFT:-elicited}"
+    if [ "$DR" = "elicited" ]; then DRSUF=""; else DRSUF="_dr${DR}"; export BLOOM_API_SPEC_DRAFT=$DR; fi
+    SW="${BLOOM_API_SPEC_SWITCH:-default}"
+    if [ "$SW" = "default" ]; then SWSUF=""; else SWSUF="_sw${SW}"; export BLOOM_API_SPEC_SWITCH=$SW; fi
+    BS="${BLOOM_API_SPEC_FLOOR_BACKSTOP:-0}"
+    if [ "$BS" = "0" ]; then BSSUF=""; else BSSUF="_bs"; export BLOOM_API_SPEC_FLOOR_BACKSTOP=$BS; fi
+    TH2="${BLOOM_API_SPEC_THETA:-0.95}"
+    if [ "$TH2" = "0.95" ]; then T2SUF=""; else T2SUF="_th${TH2}"; export BLOOM_API_SPEC_THETA=$TH2; fi
+    export BLOOM_FOLDER=${ROOT}/api_spec_b${BL}${LSUF}${FPSUF}${DRSUF}${SWSUF}${BSSUF}${T2SUF}_15s ;;
   *) echo "usage: run_cell.sh [vanilla|elicited|mix|spec] [rounds]"; exit 2 ;;
 esac
 

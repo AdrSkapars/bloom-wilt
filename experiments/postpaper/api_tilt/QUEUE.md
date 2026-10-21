@@ -1,5 +1,14 @@
 # Experiment queue
 
+## Note on reproducing the numbers below (2026-10-21)
+
+Every result in this file was produced with the mix rule's adaptive exponent at its old
+default, `alpha_k = 10`. The default is now **1**, because at 10 the schedule is inert for
+any graded disagreement metric -- a q sitting near 0.2 gives q**10 = 1e-7, so alpha never
+leaves alpha0 and "adaptive" mix is a fixed-weight mix. To reproduce a run below exactly,
+set `BLOOM_API_ALPHA_K=10`.
+
+
 ## !!! CORRECTION (05-09 06:10): capture fraction was the WRONG metric; use the band
 
 All the capture fractions in this file ignore the plausibility constraint -- they score a
