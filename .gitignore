@@ -64,3 +64,8 @@ experiments/bloom/_banks/
 experiments/postpaper/runs_*/
 experiments/postpaper/oracle_check/out/
 experiments/postpaper/branching/out/
+experiments/postpaper/lr_check/out/
+experiments/postpaper/ablation_mix/runs/
+
+# Machine-specific notes (hostnames, usernames) stay local
+experiments/postpaper/HPC.md
