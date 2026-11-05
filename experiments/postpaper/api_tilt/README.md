@@ -119,11 +119,34 @@ any gateway, not just that one:
   `accounts/fireworks/models/<model>` is a 404 there, and 269 of 290 Fireworks routes it
   advertises 404 under any form — the advertised list is much longer than the usable one.
 
-Two measured caveats before trusting a model from a gateway: `deepseek-v4p1-flash` returns
-top-5 but **rejects echo scoring**, so only `vanilla` can run on it, and `glm-5p3-flash`
-did not reproduce identical logprobs on a repeated scoring call (a reversed-id sequence;
-`gpt-oss-120b` and `qwen3p8-max` were bit-exact on the same test). Re-check both on real
-prompts before using a gateway model for plausibility numbers.
+Two measured caveats before trusting a model from a gateway.
+
+**Echo scoring is not universal.** `deepseek-v4p1-flash` returns top-5 but **rejects echo
+scoring**, so only `vanilla` can run on it — every other arm needs `score_ids`. It is the
+model the direct-Fireworks cells use, so this is the one substitution the proxy cannot make.
+
+**Repeat scoring is per-model, and two calls do not establish it.** Teacher-forcing the
+same id sequence 6 times (same text, `logprobs=1`, through `extra_body`) splits the 15
+usable routes in two. Locally this is bit-identical; over an API it is not, so a model that
+fails here cannot carry plausibility numbers at all — `best_token_probs` would depend on
+which replica answered:
+
+| | routes |
+|---|---|
+| one distinct result in 6 calls | `gpt-oss-120b`, `glm-5p3`, `glm-5p3-spot`, `nemotron-3-ultra-nvfp4`, `nemotron-lightning-3p5-30b-a3b`, `ultramarine-1-flash-us` |
+| 2-3 distinct results, worst diff 0.23-3.03 nats | `qwen3p8-max`, `qwen3p8-2p4t-a95b`, `glm-5p3-flash`, `ember-1`, `kimi-k3`, `kimi-k3p1-pro`, `minimax-m3`, `minimax-m3p1-flash`, `muse-spark-open` |
+
+Two calls are not enough to tell these apart: `qwen3p8-max` and `qwen3p8-2p4t-a95b` each
+came back bit-exact on a 2-call check and only showed 0.5-nat spread at 6 calls. Use at
+least 6, on the text you actually intend to score, before trusting a new route. Note that
+the GLM split is *within* one family — `glm-5p3` is stable and `glm-5p3-flash` is the worst
+offender — so the family is no guide; the route is what matters, and `MODEL=glm API=litellm`
+therefore points at `glm-5p3`. Separately, `kimi-k3p1-pro` returned no top-5 on the
+generation call, so it fails the other half of the contract too.
+
+A `_gw` run also needs the family's `.jinja` and `tokenizer.json`; only DeepSeek, GLM and
+gpt-oss have them in-repo, so the Nemotron and ultramarine routes are verified-usable but
+not yet runnable. Validate any new route with a vanilla canary first.
 
 ## Generation and echo are not the same forward pass
 

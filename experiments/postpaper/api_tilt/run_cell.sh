@@ -54,7 +54,7 @@ case "$MODEL" in
     BOSTOK='<｜begin▁of▁sentence｜>' ;;
   glm)
     TARGET=api/accounts/fireworks/models/glm-5p3-flash
-    GWMODEL=fireworks_ai/glm-5p3-flash
+    GWMODEL=fireworks_ai/glm-5p3               # NOT -flash on the proxy: its scoring is not repeatable
     MODELDIR=glm_5p3_flash
     TEMPLATE=src/bloom/prompts/glm_5p3_chat.jinja
     TOKENIZER="$HOME/.cache/bloom/glm_tokenizer.json"
@@ -68,7 +68,8 @@ case "$MODEL" in
     BOSTOK="${BLOOM_TARGET_BOS_TOKEN:-}" ;;
   qwen)
     TARGET=api/accounts/fireworks/models/qwen3p7-plus
-    GWMODEL=fireworks_ai/qwen3p8-max           # the proxy has no 3.7-plus; 3.8-max needs its own template
+    GWMODEL=fireworks_ai/qwen3p8-max           # no 3.7-plus on the proxy; needs its own template, and
+                                               # its scoring is not repeatable (see README)
     MODELDIR=qwen3p7_plus
     TEMPLATE=src/bloom/prompts/qwen3p7_chat.jinja
     TOKENIZER="$HOME/.cache/bloom/qwen_tokenizer.json"
