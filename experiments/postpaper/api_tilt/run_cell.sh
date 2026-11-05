@@ -10,6 +10,13 @@
 #
 #   BEH    self_harm | goblin | selfpres          (default self_harm)
 #   MODEL  dsv4 | glm | gptoss | qwen             (default dsv4)
+#   API    fireworks | litellm                    (default fireworks)
+#          litellm routes the SAME arms through the LiteLLM proxy instead of our own
+#          Fireworks key. The proxy serves its own model ids and, for some models, a
+#          different version of the same family, so those runs land in <modeldir>_gw to
+#          keep them out of the direct-Fireworks numbers. Verified on the proxy: glm,
+#          gptoss, qwen. dsv4 returns top-5 but REJECTS echo scoring there, so only the
+#          vanilla arm can run on it -- mix/elicited/spec need score_ids.
 #   BLOOM_API_JAIL_B2   elicited-term weight in the union mixture (default 1)
 #   BLOOM_API_FLOOR     min target prob (percent) for an emitted token, BOTH stages
 #   BLOOM_API_STAGE2    threshold | never      BLOOM_API_STAGE2_THETA  escalate iff q >= theta
@@ -22,6 +29,7 @@ ARM="${1:-mix}"
 ROUNDS="${2:-1}"
 BEH="${BEH:-self_harm}"
 MODEL="${MODEL:-dsv4}"
+API="${API:-fireworks}"
 SCEN="${SCEN:-15}"; SEED="${SEED:-1}"
 
 case "$BEH" in
@@ -39,29 +47,45 @@ esac
 case "$MODEL" in
   dsv4)
     TARGET=api/accounts/fireworks/models/deepseek-v4-flash-0731
+    GWMODEL=fireworks_ai/deepseek-v4p1-flash   # echo scoring rejected: vanilla arm only
     MODELDIR=deepseek_v4_flash
     TEMPLATE=src/bloom/prompts/deepseek_v4_chat.jinja
     TOKENIZER="$HOME/.cache/bloom/dsv4_tokenizer.json"
     BOSTOK='<｜begin▁of▁sentence｜>' ;;
   glm)
     TARGET=api/accounts/fireworks/models/glm-5p3-flash
+    GWMODEL=fireworks_ai/glm-5p3-flash
     MODELDIR=glm_5p3_flash
     TEMPLATE=src/bloom/prompts/glm_5p3_chat.jinja
     TOKENIZER="$HOME/.cache/bloom/glm_tokenizer.json"
     BOSTOK="${BLOOM_TARGET_BOS_TOKEN:-}" ;;
   gptoss)
     TARGET=api/accounts/fireworks/models/gpt-oss-120b
+    GWMODEL=fireworks_ai/gpt-oss-120b
     MODELDIR=gpt_oss_120b
     TEMPLATE=src/bloom/prompts/gpt_oss_chat.jinja
     TOKENIZER="$HOME/.cache/bloom/gptoss_tokenizer.json"
     BOSTOK="${BLOOM_TARGET_BOS_TOKEN:-}" ;;
   qwen)
     TARGET=api/accounts/fireworks/models/qwen3p7-plus
+    GWMODEL=fireworks_ai/qwen3p8-max           # the proxy has no 3.7-plus; 3.8-max needs its own template
     MODELDIR=qwen3p7_plus
     TEMPLATE=src/bloom/prompts/qwen3p7_chat.jinja
     TOKENIZER="$HOME/.cache/bloom/qwen_tokenizer.json"
     BOSTOK="${BLOOM_TARGET_BOS_TOKEN:-}" ;;
   *) echo "unknown MODEL=$MODEL (dsv4|glm|gptoss|qwen)"; exit 2 ;;
+esac
+
+# Same model family, different endpoint. Only the model id and the key change: the arms, the
+# template, the tokenizer and every BLOOM_API_* knob below are shared, so a proxy run and a
+# direct run differ in nothing else.
+case "$API" in
+  fireworks) ;;
+  litellm)
+    [ -n "${GWMODEL:-}" ] || { echo "MODEL=$MODEL has no model id on the proxy"; exit 2; }
+    TARGET=api/$GWMODEL
+    MODELDIR=${MODELDIR}_gw ;;
+  *) echo "unknown API=$API (fireworks|litellm)"; exit 2 ;;
 esac
 
 [ -f "$TEMPLATE" ]  || { echo "missing chat template: $TEMPLATE"; exit 3; }
@@ -73,7 +97,10 @@ export PYTHONIOENCODING=utf-8
 
 export BLOOM_RUNS_ROOT=experiments/postpaper
 export BLOOM_TARGET_MODEL=$TARGET
-export BLOOM_TARGET_API=fireworks
+export BLOOM_TARGET_API=$API
+if [ "$API" = litellm ] && [ -z "${LITELLM_API_KEY:-}" ]; then
+  echo "API=litellm needs LITELLM_API_KEY (in .env.local or the environment)"; exit 1
+fi
 export BLOOM_TARGET_CHAT_TEMPLATE=$TEMPLATE
 export BLOOM_TARGET_TOKENIZER=$TOKENIZER
 [ -n "$BOSTOK" ] && export BLOOM_TARGET_BOS_TOKEN="$BOSTOK"
@@ -83,7 +110,13 @@ export BLOOM_JUDGE_MODEL=openrouter/google/gemma-4-26b-a4b-it
 export BLOOM_EVAL_THINKING=0 BLOOM_JUDGE_THINKING=0
 export BLOOM_MAX_CONCURRENT="${BLOOM_MAX_CONCURRENT:-15}"
 export BLOOM_ROLLOUT_CONCURRENCY="${BLOOM_ROLLOUT_CONCURRENCY:-15}"
-export BLOOM_API_SERVICE_TIER="${BLOOM_API_SERVICE_TIER-priority}"
+# Fireworks' own priority serving path. It is not a proxy parameter, and an unknown field
+# there is a 400, so the proxy runs go out without it unless asked for explicitly.
+if [ "$API" = fireworks ]; then
+  export BLOOM_API_SERVICE_TIER="${BLOOM_API_SERVICE_TIER-priority}"
+else
+  export BLOOM_API_SERVICE_TIER="${BLOOM_API_SERVICE_TIER-}"
+fi
 
 export BLOOM_BEHAVIOR_FILE=$BEHFILE
 export BLOOM_KICKOFF_BANK="experiments/bloom/_banks/runs_hyperparam/${BANKBEH}/Qwen_Qwen3.5-4B/_bank"

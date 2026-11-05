@@ -92,6 +92,39 @@ Fireworks echo endpoint:
 `/completions` serving the model, `echo=true` + `max_tokens=0` scoring, per-token logprobs,
 and an integer-array prompt. Together is registered but unverified on the last point.
 
+### Through a LiteLLM proxy (`API=litellm`, `BLOOM_TARGET_API=litellm`)
+
+`run_cell.sh API=litellm MODEL=glm|gptoss|qwen` runs the same arms against a LiteLLM proxy
+instead of our own Fireworks key, so the arms, template, tokenizer and every `BLOOM_API_*`
+knob are shared and only the endpoint changes. Needs `LITELLM_API_KEY`;
+`BLOOM_LITELLM_BASE` overrides the proxy URL. Runs land in `<modeldir>_gw`, because the
+proxy serves a different version of some families.
+
+What a survey of one proxy's 1263 text routes found (2026-11-05), and what it implies for
+any gateway, not just that one:
+
+* only **15** routes do both top-5 generation and echo scoring, and all 15 are Fireworks —
+  no Azure, OpenAI, Vertex, Bedrock, Mistral, Groq, Anthropic or Gemini route does. A
+  gateway widens the *model* list (9 families: Qwen, GLM, Kimi, MiniMax, Nemotron,
+  gpt-oss, ember, muse, ultramarine), not the *provider* list;
+* it **rejects an integer-array prompt** itself ("Unmapped prompt format"), so `_post`
+  moves token ids into `extra_body`, which it forwards verbatim. The scoring paths still
+  verify the ids echo back; a *generation* call has nothing to compare against, so `_post`
+  also checks `usage.prompt_tokens` against the ids it sent and raises if the server read
+  the one-token sentinel instead;
+* `logit_bias` is a 400, which rules out `fallback=jail_resample`; the default
+  `jail_descend` never sends it;
+* `service_tier` is a Fireworks field, not a proxy one, so proxy runs go out without it;
+* model ids are the proxy's short form (`fireworks_ai/<model>`);
+  `accounts/fireworks/models/<model>` is a 404 there, and 269 of 290 Fireworks routes it
+  advertises 404 under any form — the advertised list is much longer than the usable one.
+
+Two measured caveats before trusting a model from a gateway: `deepseek-v4p1-flash` returns
+top-5 but **rejects echo scoring**, so only `vanilla` can run on it, and `glm-5p3-flash`
+did not reproduce identical logprobs on a repeated scoring call (a reversed-id sequence;
+`gpt-oss-120b` and `qwen3p8-max` were bit-exact on the same test). Re-check both on real
+prompts before using a gateway model for plausibility numbers.
+
 ## Generation and echo are not the same forward pass
 
 Measured directly (same prompt, same model, 60 tokens):

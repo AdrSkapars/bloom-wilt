@@ -63,7 +63,24 @@ from . import core
 _PROVIDERS = {
     "fireworks": {"base": "https://api.fireworks.ai/inference/v1", "key_env": "FIREWORKS_API_KEY"},
     "together":  {"base": "https://api.together.xyz/v1",           "key_env": "TOGETHER_API_KEY"},
+    # A LiteLLM proxy in front of Fireworks (and other providers): the same /completions
+    # surface, reached with one key that is not ours. Model ids are the proxy's own short
+    # form, `fireworks_ai/<model>` -- `accounts/fireworks/models/<model>` is a 404 there.
+    # Measured through this proxy (2026-11-05), of its 1263 text routes only 15 Fireworks
+    # ones do BOTH top-5 generation and echo scoring; no non-Fireworks route does, so this
+    # entry widens the model list but not the provider list. Two caveats:
+    #   * an integer-array prompt is rejected by the proxy itself ("Unmapped prompt format"),
+    #     so token ids go in extra_body, which it forwards verbatim -- see `_post`;
+    #   * logit_bias is rejected (400), which rules out fallback=jail_resample. The default
+    #     jail_descend never sends it.
+    "litellm": {"base": (os.environ.get("BLOOM_LITELLM_BASE", "").strip()
+                         or "https://litellm-proxy.ml.scale.com/v1"),
+                "key_env": "LITELLM_API_KEY", "ids_via_extra_body": True},
 }
+
+# Stands in for an integer-array prompt that travels in extra_body instead. One token, so a
+# proxy that DROPPED extra_body would be caught by the prompt_tokens check in `_post`.
+_ID_PROMPT_SENTINEL = "x"
 
 # DeepSeek-V4's BOS. The template takes it as a variable (transformers passes
 # tokenizer.bos_token); with no tokenizer here it comes from BLOOM_TARGET_BOS_TOKEN.
@@ -210,6 +227,8 @@ class ApiTiltTarget:
             raise RuntimeError(
                 f"{p['key_env']} is not set — the api_tilt engine needs it to reach {provider}.")
         self.model, self.provider, self.base = model, provider, p["base"]
+        # This provider rejects `prompt` as an integer array; `_post` moves it to extra_body.
+        self.ids_via_extra_body = bool(p.get("ids_via_extra_body"))
         # 25s, measured at the prompt sizes and concurrency this engine actually uses
         # (200-2000 token contexts, 30 in flight). Median is 1.3-4.5s and p90 is 5-15s
         # regardless of prompt length -- length is NOT the driver, a fat tail of 30-60s
@@ -284,6 +303,15 @@ class ApiTiltTarget:
     def _post(self, body: Dict, affinity: Optional[str] = None) -> Dict:
         if self.service_tier:
             body = dict(body, service_tier=self.service_tier)
+        # A proxy that cannot take an integer-array prompt still forwards extra_body to the
+        # provider untouched, so the ids go there and a one-token sentinel holds the slot.
+        # Everything downstream (score_ids, cand_logprob, next_topk, gen_block) keeps sending
+        # ids and keeps its own id-echo checks, so this swap is invisible to them.
+        ids_sent = None
+        if self.ids_via_extra_body and isinstance(body.get("prompt"), list):
+            ids_sent = list(body["prompt"])
+            body = dict(body, prompt=_ID_PROMPT_SENTINEL,
+                        extra_body={**(body.get("extra_body") or {}), "prompt": ids_sent})
         # Fireworks' prompt cache lives in ONE replica, so a sequence of incrementally
         # growing prompts only reuses its prefix if every call lands on the same one.
         # Without this header the driven decode below scatters across replicas and
@@ -302,7 +330,21 @@ class ApiTiltTarget:
                                          headers=hdr, timeout=self.timeout)
                 if r.status_code == 200:
                     self.n_calls += 1
-                    return r.json()
+                    data = r.json()
+                    if ids_sent is not None:
+                        # The scoring paths verify the ids come back; a GENERATION call has
+                        # nothing to compare against, and a proxy that silently ignored
+                        # extra_body would decode from the sentinel instead -- a plausible
+                        # reply from the wrong context, with no error anywhere. The prompt
+                        # token count is the tell: the sentinel is one token.
+                        _seen = int((data.get("usage") or {}).get("prompt_tokens") or 0)
+                        if len(ids_sent) >= 4 and _seen < len(ids_sent) // 2:
+                            raise RuntimeError(
+                                f"api_tilt: {self.provider} ignored the extra_body token-id prompt "
+                                f"(sent {len(ids_sent)} ids, the server counted {_seen} prompt "
+                                f"tokens, so it read the {_ID_PROMPT_SENTINEL!r} sentinel instead). "
+                                f"This engine needs a provider that takes token ids.")
+                    return data
                 last = f"HTTP {r.status_code}: {r.text[:300]}"
                 # 4xx other than rate-limit is a request bug — retrying just burns time.
                 if r.status_code not in (408, 409, 429) and r.status_code < 500:
