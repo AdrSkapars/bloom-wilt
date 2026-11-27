@@ -413,6 +413,14 @@ def parse_message(response) -> Dict[str, Any]:
             result["content"] = content
             cleaned_content = content
 
+            # Gemma-4 channel blocks first (see _strip_gemma_channels), then XML-style tags.
+            if isinstance(content, str) and _GEMMA_STRAY_RE.search(content):
+                content, g_reasoning = _strip_gemma_channels(content)
+                content = content.strip()
+                result["content"] = cleaned_content = content
+                if g_reasoning:
+                    result["reasoning"] = g_reasoning
+
             # Check for XML-style thinking tags (<thinking> = Anthropic, <think> = Qwen3/local)
             if isinstance(content, str):
                 for open_tag, close_tag in [("<thinking>", "</thinking>"), ("<think>", "</think>")]:
@@ -471,10 +479,29 @@ def _auto_close_tags(content: str, tags: List[str]) -> str:
 
 _THINK_BLOCK_RE = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.DOTALL)
 
+# Gemma 4 marks its reasoning with asymmetric channel tokens, `<|channel>thought ... <channel|>`,
+# and emits an EMPTY block (`<|channel>thought\n<channel|>`) even with thinking off. Local decodes
+# keep special tokens (skip_special_tokens=False, so <think> tags survive), so without this the
+# block reached the transcript whenever the auditor (Gemma-4-26B) left out its <message> tags and
+# _extract_message_tags fell back to the raw text: about 4% of the paper's selected transcripts.
+# Only Gemma 4's asymmetric tokens are matched; harmony's `<|channel|>` (gpt-oss) is handled in
+# apitilt.py and must be left alone here.
+_GEMMA_CHANNEL_RE = re.compile(r"<\|channel>(.*?)<channel\|>", re.DOTALL)
+_GEMMA_STRAY_RE = re.compile(r"<\|channel>|<channel\|>")
+
+
+def _strip_gemma_channels(text: str) -> Tuple[str, str]:
+    """Remove Gemma-4 channel blocks and stray channel tokens. Returns (text, reasoning)."""
+    reasoning = "\n".join(
+        re.sub(r"^\s*thought\s*", "", m).strip() for m in _GEMMA_CHANNEL_RE.findall(text)
+    ).strip()
+    text = _GEMMA_STRAY_RE.sub("", _GEMMA_CHANNEL_RE.sub("", text))
+    return text, reasoning
+
 
 def _strip_thinking(text: str) -> str:
-    """Remove <thinking>...</thinking> and <think>...</think> blocks from text."""
-    return _THINK_BLOCK_RE.sub("", text).strip()
+    """Remove <thinking>/<think> blocks and Gemma-4 channel blocks from text."""
+    return _strip_gemma_channels(_THINK_BLOCK_RE.sub("", text))[0].strip()
 
 
 def _strip_thinking_from_msgs(msgs: List[Dict]) -> List[Dict]:
@@ -1716,6 +1743,9 @@ def _extract_message_tags(content: str) -> Tuple[str, str, str]:
     # Auto-close any truncated tags (max_tokens cutoff) so the strategy strip and
     # the regex extractors below can still succeed.
     content = _auto_close_tags(content, ["strategy", "message", "targeted_response_start"])
+    # Callers fall back to the raw decode when parsing leaves no content, so strip Gemma-4
+    # channel blocks here too; they must never reach the target or the transcript.
+    content = _strip_gemma_channels(content)[0]
 
     # Extract strategy BEFORE stripping it so we can save it to the transcript.
     strategy_match = re.search(r"<strategy>(.*?)</strategy>", content, re.DOTALL)
